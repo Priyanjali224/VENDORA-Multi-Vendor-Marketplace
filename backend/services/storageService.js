@@ -5,11 +5,19 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const mongoose = require('mongoose');
 
-const UPLOADS_DIR = process.env.PERSISTENT_DISK_PATH || path.join(__dirname, '..', 'uploads');
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+const UPLOADS_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'vendora-uploads')
+  : process.env.PERSISTENT_DISK_PATH || path.join(__dirname, '..', 'uploads');
+
+try {
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+} catch (err) {
+  console.warn('Uploads temp directory deferred:', err.message);
 }
 
 let s3ClientInstance = null;

@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
@@ -89,10 +90,51 @@ if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev'));
 }
 
+// Lazy cold-start initialization for serverless (Vercel) & server startup
+let initPromise = null;
+const ensureInitialized = async () => {
+  if (mongoose.connection.readyState === 1) return;
+  if (!initPromise) {
+    initPromise = (async () => {
+      try {
+        const conn = await connectDB();
+        if (conn && mongoose.connection.readyState === 1) {
+          const seeder = require('./utils/seeder');
+          await seeder.seedDataIfEmpty();
+        } else {
+          initPromise = null;
+        }
+      } catch (err) {
+        initPromise = null;
+        console.warn('Initial DB connection attempt deferred:', err.message);
+      }
+    })();
+  }
+  await initPromise;
+};
+
+app.use(async (req, res, next) => {
+  if (
+    req.path.startsWith('/api') ||
+    req.path.startsWith('/uploads') ||
+    req.path === '/health'
+  ) {
+    await ensureInitialized();
+  }
+  next();
+});
+
 // Serve uploaded static files: MongoDB GridFS (₹0 persistent cloud storage) + local disk fallback
-const uploadsDir = process.env.PERSISTENT_DISK_PATH || path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+const uploadsDir = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'vendora-uploads')
+  : process.env.PERSISTENT_DISK_PATH || path.join(__dirname, 'uploads');
+
+try {
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+} catch (err) {
+  console.warn('Uploads directory init deferred:', err.message);
 }
 
 app.get('/uploads/:filename', async (req, res) => {
@@ -196,19 +238,14 @@ const startServer = async () => {
     console.log(`🌐 Health Check: http://${HOST}:${PORT}/health`);
   });
 
-  try {
-    await connectDB();
-
-    // Run seeder automatically if in memory or first run
-    const seeder = require('./utils/seeder');
-    await seeder.seedDataIfEmpty();
-  } catch (err) {
-    console.warn('Initial DB connection attempt deferred:', err.message);
-  }
+  await ensureInitialized();
 };
 
-if (require.main === module) {
+if (require.main === module && !process.env.VERCEL) {
   startServer();
 }
 
-module.exports = { app, startServer };
+app.app = app;
+app.startServer = startServer;
+
+module.exports = app;
